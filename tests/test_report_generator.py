@@ -308,8 +308,7 @@ class TestCalculatePtuEstimates:
         est = generator._calculate_ptu_estimates(sample_metrics)
         assert est["model_detected"] == "gpt-4o"
 
-    def test_unknown_model_defaults_to_gpt4o(self, generator, sample_timestamps):
-        """Unknown model should default to gpt-4o config."""
+    def test_unknown_model_has_no_ptu_estimate(self, generator, sample_timestamps):
         metrics = DeploymentMetrics(
             deployment_name="test",
             model_name="unknown-model",
@@ -319,8 +318,7 @@ class TestCalculatePtuEstimates:
             tokens_per_minute=TimeSeries(sample_timestamps, [10000.0] * 200, "tpm"),
         )
         est = generator._calculate_ptu_estimates(metrics)
-        assert est["available"] is True
-        assert est["model_detected"] == "gpt-4o"
+        assert est["available"] is False
 
     def test_costs_are_positive(self, generator, sample_metrics):
         est = generator._calculate_ptu_estimates(sample_metrics)

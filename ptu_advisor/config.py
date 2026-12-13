@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import re
+from dataclasses import dataclass, field
+from html import unescape
 from typing import Dict, Optional
 
 
@@ -93,19 +94,83 @@ MODEL_CAPACITY_CONFIGS: Dict[str, ModelCapacityConfig] = {
 }
 
 
-def get_model_config(model_name: str) -> Optional[ModelCapacityConfig]:
-    """Look up model capacity config by model name (longest match first).
+_live_model_configs: dict[str, ModelCapacityConfig] = {}
+MODEL_SIZING_URL = (
+    "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/"
+    "provisioned-throughput-sizing?accept=text/markdown"
+)
+_SIZING_ROWS = (
+    "input tpm per ptu",
+    "output-to-input ratio",
+    "global and data zone provisioned minimum deployment",
+    "global and data zone provisioned scale increment",
+    "regional provisioned minimum deployment",
+    "regional provisioned scale increment",
+)
+_DATED_MODEL = re.compile(r"(.+?)(?:\s*\((\d{4}-\d{2}-\d{2})\)|[-:,](\d{4}-\d{2}-\d{2}))")
 
-    Keys are sorted longest-first so that e.g. 'gpt-4o-mini' is matched
-    before 'gpt-4o', and 'gpt-4.1-nano' before 'gpt-4.1'.
-    """
-    model_lower = model_name.lower()
-    for key in sorted(MODEL_CAPACITY_CONFIGS, key=len, reverse=True):
-        if key == "gpt-5" and re.search(r"gpt-5\.\d", model_lower):
+
+def split_model_version(model_name: str) -> tuple[str, str | None]:
+    name = model_name.strip().lower()
+    match = _DATED_MODEL.fullmatch(name)
+    if match:
+        return match[1].strip(), match[2] or match[3]
+    return name, None
+
+
+def refresh_model_capacity_catalog(markdown: str) -> int:
+    """Replace the live sizing snapshot only after parsing complete model entries."""
+    global _live_model_configs
+    updated: dict[str, ModelCapacityConfig] = {}
+    for block in re.findall(r"(?:^\|[^\n]*\n?)+", markdown, re.MULTILINE):
+        table = [[cell.strip() for cell in line.strip().strip("|").split("|")]
+                 for line in block.splitlines()]
+        if not table or table[0][0].lower() != "topic":
             continue
-        if key in model_lower:
-            return MODEL_CAPACITY_CONFIGS[key]
-    return None
+        rows = {
+            unescape(row[0]).lower().replace("&", "and"): row
+            for row in table[2:]
+            if len(row) == len(table[0])
+        }
+        if not all(label in rows for label in _SIZING_ROWS):
+            continue
+        for column, heading in enumerate(table[0][1:], start=1):
+            name, version = split_model_version(heading.replace("*", "").replace("`", ""))
+            if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name):
+                continue
+            values = [re.sub(r"\^\d+\^$", "", rows[label][column]).replace(",", "").strip()
+                      for label in _SIZING_ROWS]
+            if not all(re.fullmatch(r"[1-9]\d*", value) for value in values):
+                continue
+            bundled = MODEL_CAPACITY_CONFIGS.get(name)
+            capacity = ModelCapacityConfig(
+                bundled.payg_tpm_quota if bundled else 0, *map(int, values)
+            )
+            updated.setdefault(name, capacity)
+            if version:
+                updated[f"{name}:{version}"] = capacity
+    if updated:
+        _live_model_configs = updated
+    return len(updated)
+
+
+def get_model_config(model_name: str) -> Optional[ModelCapacityConfig]:
+    """Use documented sizing without borrowing values from sibling models."""
+    name, version = split_model_version(model_name)
+    if version:
+        exact = _live_model_configs.get(f"{name}:{version}")
+        if exact is not None:
+            return exact
+    return _live_model_configs.get(name) or MODEL_CAPACITY_CONFIGS.get(name)
+
+
+def get_model_capacity_catalog() -> dict[str, tuple[ModelCapacityConfig, str]]:
+    live = _live_model_configs
+    models = MODEL_CAPACITY_CONFIGS | {name: sizing for name, sizing in live.items() if ":" not in name}
+    return {
+        name: (sizing, "microsoft_learn" if name in live else "bundled")
+        for name, sizing in sorted(models.items())
+    }
 
 
 # ---------------------------------------------------------------------------

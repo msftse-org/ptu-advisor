@@ -434,6 +434,27 @@ class TestLiveFetch:
         assert result.cached_input_source == "live"
 
     @patch("ptu_advisor.cost.price_resolver._httpx")
+    def test_new_gpt_model_uses_short_context_standard_meter_pair(self, mock_httpx):
+        mock_httpx.get.side_effect = _route_api_calls(
+            payg_items=[
+                _payg_item("5.6 sol LongCo Inp Std Gl 1M Tokens", 50, uom="1M"),
+                _payg_item("5.6 sol ShortCo Inp PP Gl 1M Tokens", 20, uom="1M"),
+                _payg_item("5.6 sol max ShortCo Inp Std Gl 1M Tokens", 30, uom="1M"),
+                _payg_item("5.6 sol ShortCo Inp Std Gl 1M Tokens", 5, uom="1M"),
+                _payg_item("5.6 sol ShortCo Opt Std Gl 1M Tokens", 30, uom="1M"),
+            ],
+            ptu_items=[],
+        )
+
+        result = PricingResolver().resolve("gpt-5.6-sol (2026-07-09)", "eastus", "global")
+
+        assert result.source == "live"
+        assert result.payg_input_rate == 5
+        assert result.payg_output_rate == 30
+        assert result.payg_cached_input_rate == 5
+        assert result.cached_input_source == "conservative"
+
+    @patch("ptu_advisor.cost.price_resolver._httpx")
     def test_gpt41_live_fetch_includes_cached_and_output_meters(
         self, mock_httpx: MagicMock
     ) -> None:

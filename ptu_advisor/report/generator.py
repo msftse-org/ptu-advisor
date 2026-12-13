@@ -331,23 +331,14 @@ class ReportGenerator:
         completion_ratio = completion_tokens / total_tokens if total_tokens > 0 else 0.4
 
         # Use centralized model configs from config.py (single source of truth)
-        from ptu_advisor.config import MODEL_CAPACITY_CONFIGS
         from ptu_advisor.config import get_model_config as _get_model_config
+        from ptu_advisor.config import split_model_version
 
         model_config = _get_model_config(metrics.model_name)
 
-        # Default to gpt-4o if unknown
         if model_config is None:
-            model_config = MODEL_CAPACITY_CONFIGS["gpt-4o"]
-            model_key = "gpt-4o"
-        else:
-            # Determine matched key for PAYG rate lookup
-            model_key = "gpt-4o"  # default
-            model_lower = metrics.model_name.lower()
-            for key in sorted(MODEL_CAPACITY_CONFIGS, key=len, reverse=True):
-                if key in model_lower:
-                    model_key = key
-                    break
+            return {"available": False}
+        model_key, _ = split_model_version(metrics.model_name)
 
         config = {
             "input_tpm_per_ptu": model_config.input_tpm_per_ptu,
@@ -416,7 +407,7 @@ class ReportGenerator:
 
         # PTU hourly rates and PAYG rates via PricingResolver
         # (replaces old hardcoded dicts — resolves live → cached → static fallback)
-        from ptu_advisor.cost.price_resolver import get_pricing_resolver
+        from ptu_advisor.cost.price_resolver import PricingResolver, get_pricing_resolver
 
         _resolver = get_pricing_resolver()
         pricing_model_name = metrics.model_name
@@ -429,6 +420,11 @@ class ReportGenerator:
             region="eastus",
             deployment_type="global",
         )
+        if (
+            _global_pricing.source not in {"live", "cached"}
+            and not PricingResolver.has_model_payg_fallback(_global_pricing.model_name, "eastus", "global")
+        ):
+            return {"available": False}
         global_hourly_rate = _global_pricing.ptu_hourly_rate
 
         # Resolve pricing for Regional deployment

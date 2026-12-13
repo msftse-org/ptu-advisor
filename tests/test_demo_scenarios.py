@@ -3,6 +3,7 @@
 import pytest
 from datetime import datetime, timezone
 
+from ptu_advisor.config import get_model_config
 from ptu_advisor.demo import (
     DemoScenario,
     ScenarioConfig,
@@ -48,6 +49,13 @@ class TestScenarios:
         cfg = SCENARIOS[DemoScenario.BORDERLINE]
         # Moderate characteristics
         assert 0.01 <= cfg.throttling_rate <= 0.10
+
+    def test_default_cost_reduction_demo_uses_supported_gpt_5_5(self):
+        cfg = SCENARIOS[DemoScenario.COST_HIGH_VOLUME]
+
+        assert cfg.model_name == "gpt-5.5"
+        assert cfg.deployment_name == "gpt-5-5-enterprise-platform-prod"
+        assert get_model_config(cfg.model_name) is not None
 
 
 # ============================================================================

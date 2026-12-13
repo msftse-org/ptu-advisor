@@ -47,7 +47,7 @@ def test_health_endpoint_returns_ok():
 def test_api_metadata_matches_package_release_version():
     response = client.get("/openapi.json")
 
-    assert __version__ == "1.1.1"
+    assert __version__ == "1.2.0"
     assert response.status_code == 200
     assert response.json()["info"]["version"] == __version__
 
@@ -383,6 +383,18 @@ def test_demo_analyze_returns_expected_shape():
     assert "formula_blocks" in payload["cost_analysis"]
     assert "cache_impact" in payload["cost_analysis"]
     assert "max_viable_baseline_ptu" in payload["cost_analysis"]["hybrid"]
+    assert payload["metrics"]["model_name"] == "gpt-5.5"
+    assert payload["metrics"]["deployment_name"] == "gpt-5-5-enterprise-platform-prod"
+
+
+def test_demo_consolidation_accepts_payload_without_deployments():
+    response = client.post(
+        "/api/analyze-consolidation",
+        json={"mode": "demo", "lookback_days": 1, "granularity_minutes": 30},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["consolidation_summary"]["deployment_count"] == 3
 
 
 def test_demo_analyze_generates_only_the_visible_cost_curve(monkeypatch):
@@ -712,6 +724,22 @@ def test_pricing_rates_requires_model_param():
     """GET /api/pricing/rates without model param returns 422."""
     response = client.get("/api/pricing/rates")
     assert response.status_code == 422
+
+
+def test_pricing_options_exposes_model_sizing_catalog(monkeypatch):
+    from ptu_advisor import config
+
+    monkeypatch.setattr(config, "_live_model_configs", {
+        "new-model": config.ModelCapacityConfig(0, 1200, 6, 15, 5, 25, 25),
+    })
+
+    response = client.get("/api/pricing/options")
+
+    assert response.status_code == 200
+    models = {item["id"]: item for item in response.json()["models"]}
+    assert models["new-model"]["input_tpm_per_ptu"] == 1200
+    assert models["new-model"]["capacity_source"] == "microsoft_learn"
+    assert models["gpt-4o"]["capacity_source"] == "bundled"
 
 
 def test_pricing_rates_rejects_invalid_deployment_type():

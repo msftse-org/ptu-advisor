@@ -33,9 +33,40 @@ export type DeploymentPreview = {
   throttling_rate_pct: number
 }
 
+export type PricingModel = {
+  id: string
+  input_tpm_per_ptu: number
+  output_ratio: number
+  global_min_ptu: number
+  global_increment: number
+  regional_min_ptu: number
+  regional_increment: number
+  capacity_source: 'microsoft_learn' | 'bundled'
+}
+
 export type PricingOptions = {
   regions: PricingRegion[]
   deployment_types: DeploymentTypeOption[]
+  models: PricingModel[]
+}
+
+export type PricingSelection = {
+  model: string
+  region: string
+  deployment_type: DeploymentTypeOption['name']
+}
+
+export type PricingRates = PricingSelection & {
+  payg_input_rate_per_million: number
+  payg_cached_input_rate_per_million: number
+  payg_output_rate_per_million: number
+  ptu_hourly_rate: number
+  payg_rates_verified: boolean
+  ptu_pricing_source: string
+  pricing_source: string
+  cached_input_pricing_source: string
+  pricing_as_of: string
+  pricing_currency: string
 }
 
 export type SubscriptionInfo = {

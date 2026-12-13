@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { calculateBreakEvenRange } from './calculator'
@@ -158,9 +158,29 @@ const mockAnalysisResponse = {
   },
 }
 
+const calculatorRates = {
+  model: 'catalog-model',
+  region: 'eastus',
+  deployment_type: 'global',
+  payg_input_rate_per_million: 8,
+  payg_cached_input_rate_per_million: 2,
+  payg_output_rate_per_million: 12,
+  ptu_hourly_rate: 2.5,
+  ptu_pricing_source: 'bundled',
+  pricing_source: 'fallback',
+  payg_rates_verified: true,
+  cached_input_pricing_source: 'fallback',
+  pricing_as_of: '2026-12-10T00:00:00Z',
+  pricing_currency: 'USD',
+}
+
+function pricingResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+}
+
 describe('Results UX parity checks', () => {
   beforeEach(() => {
-    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
       const url = String(input)
 
       if (url.includes('/api/focus-topics')) {
@@ -180,14 +200,27 @@ describe('Results UX parity checks', () => {
       if (url.includes('/api/pricing/options')) {
         return new Response(
           JSON.stringify({
-            regions: [{ name: 'eastus', display_name: 'East US', multiplier: 1.0, zone: 'US' }],
+            regions: [
+              { name: 'eastus', display_name: 'East US', multiplier: 1.0, zone: 'US' },
+              { name: 'westus', display_name: 'West US', multiplier: 1.2, zone: 'US' },
+            ],
             deployment_types: [
-              { name: 'global', label: 'Global', increment: 5, default_min_ptu: 15, base_hourly_rate: 1.0 },
+              { name: 'global', label: 'Global', increment: 5, default_min_ptu: 15, base_hourly_rate: 1.5 },
+              { name: 'regional', label: 'Regional', increment: 5, default_min_ptu: 50, base_hourly_rate: 2 },
+            ],
+            models: [
+              {
+                id: 'catalog-model-2026-12-10', input_tpm_per_ptu: 20_000, output_ratio: 3,
+                global_min_ptu: 12, global_increment: 4, regional_min_ptu: 30, regional_increment: 10,
+                capacity_source: 'bundled',
+              },
             ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
       }
+
+      if (url.includes('/api/pricing/rates')) return pricingResponse(calculatorRates)
 
       if (url.includes('/api/analyze')) {
         return new Response(JSON.stringify(mockAnalysisResponse), {
@@ -200,11 +233,12 @@ describe('Results UX parity checks', () => {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       })
-    }) as unknown as typeof fetch
+    }))
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('opens as an operational analysis workspace', () => {
@@ -218,13 +252,82 @@ describe('Results UX parity checks', () => {
     expect(screen.getByText('Configure Analysis')).toBeInTheDocument()
   })
 
-  it('gives the calculator comparison an accessible table name', () => {
+  it('uses the API catalog and sourced rates for the calculator comparison', async () => {
     render(<App />)
 
     fireEvent.click(screen.getByRole('button', { name: 'PTU Calculator' }))
+    expect(await screen.findByRole('option', { name: 'catalog-model-2026-12-10' })).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('spinbutton', { name: /average tpm/i }), { target: { value: '100000' } })
+    fireEvent.change(screen.getByRole('spinbutton', { name: /peak tpm/i }), { target: { value: '200000' } })
+    fireEvent.change(screen.getByRole('slider', { name: /output token share/i }), { target: { value: '50' } })
+    fireEvent.change(screen.getByRole('slider', { name: /prompt cache match/i }), { target: { value: '50' } })
 
-    expect(screen.getByRole('table', { name: 'PTU strategy comparison' })).toBeInTheDocument()
+    const table = await screen.findByRole('table', { name: 'PTU strategy comparison' })
+    const fullPtu = within(table).getByRole('row', { name: /Full PTU On-Demand/ })
+    expect(within(fullPtu).getByRole('cell', { name: '20' })).toBeInTheDocument()
+    expect(within(fullPtu).getByRole('cell', { name: '$36,000' })).toBeInTheDocument()
+    expect(within(table).getByRole('cell', { name: '$36,720' })).toBeInTheDocument()
+    expect(within(table).queryByRole('row', { name: /1-Year|3-Year/ })).not.toBeInTheDocument()
+    expect(screen.getByText(/PAYG pricing:.*fallback/i)).toBeInTheDocument()
+    expect(screen.getByText(/PTU capacity:.*bundled/i)).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'PTU strategy comparison table' })).toBeInTheDocument()
+  })
+
+  it.each(['unverified', 'failed'])('hides the calculation when selected rates are %s', async (outcome) => {
+    const originalFetch = global.fetch
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>((input, init) => {
+      const url = String(input)
+      if (!url.startsWith('/api/pricing/rates') || !url.includes('deployment_type=regional')) return originalFetch(input, init)
+      return Promise.resolve(outcome === 'failed'
+        ? pricingResponse({ detail: 'Pricing request failed' }, 503)
+        : pricingResponse({ ...calculatorRates, deployment_type: 'regional', payg_rates_verified: false }))
+    }))
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'PTU Calculator' }))
+    await screen.findByRole('table', { name: 'PTU strategy comparison' })
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Deployment Type' }), { target: { value: 'regional' } })
+
+    expect(screen.queryByRole('table', { name: 'PTU strategy comparison' })).not.toBeInTheDocument()
+    expect(await screen.findByText(/calculation unavailable/i)).toBeInTheDocument()
+    expect(screen.queryByRole('table', { name: 'PTU strategy comparison' })).not.toBeInTheDocument()
+  })
+
+  it('only shows fresh rates when switching regions and back', async () => {
+    const originalFetch = global.fetch
+    let resolveWest: (response: Response) => void = () => { throw new Error('Expected request for West US') }
+    let resolveEast: (response: Response) => void = () => { throw new Error('Expected second request for East US') }
+    let eastRequests = 0
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>((input, init) => {
+      const url = String(input)
+      if (!url.startsWith('/api/pricing/rates')) return originalFetch(input, init)
+      if (url.includes('region=westus')) return new Promise((resolve) => { resolveWest = resolve })
+      eastRequests += 1
+      if (eastRequests === 1) return Promise.resolve(pricingResponse(calculatorRates))
+      return new Promise((resolve) => { resolveEast = resolve })
+    }))
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'PTU Calculator' }))
+    const tableName = { name: 'PTU strategy comparison' }
+    const fullPtuRow = { name: /Full PTU On-Demand/ }
+    const initialTable = await screen.findByRole('table', tableName)
+    expect(within(initialTable).getByRole('row', fullPtuRow)).toHaveTextContent('$21,600')
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Region' }), { target: { value: 'westus' } })
+    expect(screen.queryByRole('table', tableName)).not.toBeInTheDocument()
+    expect(global.fetch).toHaveBeenCalledWith('/api/pricing/rates?model=catalog-model-2026-12-10&region=westus&deployment_type=global')
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Region' }), { target: { value: 'eastus' } })
+    expect(screen.queryByRole('table', tableName)).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Loading pricing...')
+
+    await act(async () => { resolveEast(pricingResponse({ ...calculatorRates, ptu_hourly_rate: 4 })) })
+    const updatedTable = await screen.findByRole('table', tableName)
+    expect(within(updatedTable).getByRole('row', fullPtuRow)).toHaveTextContent('$34,560')
+
+    await act(async () => { resolveWest(pricingResponse({ ...calculatorRates, region: 'westus', ptu_hourly_rate: 3 })) })
+
+    expect(within(screen.getByRole('table', tableName)).getByRole('row', fullPtuRow)).toHaveTextContent('$34,560')
   })
 
   it('renders info tooltips for widgets', async () => {

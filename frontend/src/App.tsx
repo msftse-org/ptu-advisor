@@ -13,7 +13,10 @@ import type {
   DeploymentPreview,
   DeploymentTypeOption,
   FocusTopic,
+  PricingOptions,
+  PricingRates,
   PricingRegion,
+  PricingSelection,
   SubscriptionInfo,
 } from './types'
 import { calculateBreakEvenRange } from './calculator'
@@ -81,18 +84,6 @@ const VERDICT_LABELS: Record<string, string> = {
 }
 /** Convert snake_case verdict to CSS class suffix (underscores → hyphens) */
 const verdictCssClass = (v: string) => v.replace(/_/g, '-')
-
-/* ── PTU Calculator model catalog ── */
-const CALC_MODELS = [
-  { id: 'gpt-4o', label: 'GPT-4o', tpmPerPtu: 2500, tokenRates: { global: [2.50, 1.25, 10.00], data_zone: [2.75, 1.375, 11.00], regional: [2.75, 1.375, 11.00] }, outputRatio: 4, globalMin: 15, regionalMin: 50, globalInc: 5, regionalInc: 50 },
-  { id: 'gpt-4o-mini', label: 'GPT-4o Mini', tpmPerPtu: 37000, tokenRates: { global: [0.15, 0.075, 0.60], data_zone: [0.165, 0.0825, 0.66], regional: [0.165, 0.0825, 0.66] }, outputRatio: 4, globalMin: 15, regionalMin: 25, globalInc: 5, regionalInc: 25 },
-  { id: 'gpt-4.1', label: 'GPT-4.1', tpmPerPtu: 3000, tokenRates: { global: [2.00, 0.50, 8.00], data_zone: [2.20, 0.55, 8.80], regional: [2.20, 0.55, 8.80] }, outputRatio: 4, globalMin: 15, regionalMin: 50, globalInc: 5, regionalInc: 50 },
-  { id: 'gpt-4.1-mini', label: 'GPT-4.1 Mini', tpmPerPtu: 14900, tokenRates: { global: [0.40, 0.10, 1.60], data_zone: [0.44, 0.11, 1.76], regional: [0.44, 0.11, 1.76] }, outputRatio: 4, globalMin: 15, regionalMin: 25, globalInc: 5, regionalInc: 25 },
-  { id: 'gpt-4.1-nano', label: 'GPT-4.1 Nano', tpmPerPtu: 59400, tokenRates: { global: [0.10, 0.025, 0.40], data_zone: [0.11, 0.0275, 0.44], regional: [0.11, 0.0275, 0.44] }, outputRatio: 4, globalMin: 15, regionalMin: 25, globalInc: 5, regionalInc: 25 },
-  { id: 'gpt-5', label: 'GPT-5', tpmPerPtu: 4750, tokenRates: { global: [1.25, 0.125, 10.00], data_zone: [1.375, 0.1375, 11.00], regional: [1.25, 1.25, 10.00] }, outputRatio: 8, globalMin: 15, regionalMin: 50, globalInc: 5, regionalInc: 50 },
-  { id: 'o3-mini', label: 'o3-mini', tpmPerPtu: 2500, tokenRates: { global: [1.10, 0.55, 4.40], data_zone: [1.21, 0.605, 4.84], regional: [1.21, 0.605, 4.84] }, outputRatio: 4, globalMin: 15, regionalMin: 25, globalInc: 5, regionalInc: 25 },
-  { id: 'o4-mini', label: 'o4-mini', tpmPerPtu: 5400, tokenRates: { global: [1.10, 0.275, 4.40], data_zone: [1.21, 0.303, 4.84], regional: [1.21, 0.303, 4.84] }, outputRatio: 4, globalMin: 15, regionalMin: 25, globalInc: 5, regionalInc: 25 },
-] as const
 
 /** Current cost-model policy version — surfaces in telemetry (PRD §10). */
 const POLICY_VERSION = 'v3.1'
@@ -555,6 +546,34 @@ function App() {
   const [calcPeakHours, setCalcPeakHours] = useState(4)
   const [calcRegion, setCalcRegion] = useState('eastus')
   const [calcDeployType, setCalcDeployType] = useState<'global' | 'data_zone' | 'regional'>('global')
+  const [calcCatalogVersion, setCalcCatalogVersion] = useState(0)
+  const [calcCatalog, setCalcCatalog] = useState<PricingOptions | null>()
+  const [calcRateLookup, setCalcRateLookup] = useState<{ selection: PricingSelection; rates: PricingRates | null }>()
+
+  const calcModelOption = calcCatalog?.models?.find((model) => model.id === calcModel) ?? calcCatalog?.models?.[0]
+  const calcRegionOption = calcCatalog?.regions.find((region) => region.name === calcRegion) ?? calcCatalog?.regions[0]
+  const calcDeployOption = calcCatalog?.deployment_types.find((option) => option.name === calcDeployType) ?? calcCatalog?.deployment_types[0]
+  const calcSelection = useMemo<PricingSelection | null>(() => (
+    activeView === 'calculator' && calcModelOption && calcRegionOption && calcDeployOption
+      ? { model: calcModelOption.id, region: calcRegionOption.name, deployment_type: calcDeployOption.name }
+      : null
+  ), [activeView, calcModelOption, calcRegionOption, calcDeployOption])
+  const calcLookup = calcRateLookup?.selection === calcSelection ? calcRateLookup : undefined
+  const calcRates = calcLookup?.rates
+  const calcPricingStatus = calcCatalog === undefined || (calcSelection && !calcLookup)
+    ? 'Loading pricing...'
+    : !calcSelection
+      ? 'Calculation unavailable: no pricing catalog for the calculator.'
+      : !calcRates
+        ? 'Calculation unavailable: verified pricing could not be loaded for this selection.'
+        : null
+
+  function openCalculator() {
+    if (activeView === 'calculator') return
+    setCalcCatalog(undefined)
+    setCalcCatalogVersion((version) => version + 1)
+    setActiveView('calculator')
+  }
 
   // ── ECharts zoom state (replaces old drag-to-zoom) ──
   const chartTimestamps = useMemo(() => analysis?.charts.tokens.timestamps ?? [], [analysis])
@@ -629,12 +648,18 @@ function App() {
   }, [])
 
   useEffect(() => {
+    let cancelled = false
     api.pricingOptions()
       .then((options) => {
+        if (cancelled) return
+        setCalcCatalog(options)
         setPricingRegions(options.regions.length > 0 ? options.regions : FALLBACK_PRICING_REGIONS)
         setDeploymentTypeOptions(options.deployment_types.length > 0 ? options.deployment_types : FALLBACK_DEPLOYMENT_TYPES)
       })
       .catch((e: Error) => {
+        if (cancelled) return
+        setCalcCatalog(null)
+        if (calcCatalogVersion > 0) return
         const message = e.message || ''
         if (message.includes('Not Found') || message.includes('{"detail":"Not Found"}')) {
           setPricingRegions(FALLBACK_PRICING_REGIONS)
@@ -643,7 +668,29 @@ function App() {
         }
         setError(e.message)
       })
-  }, [])
+    return () => { cancelled = true }
+  }, [calcCatalogVersion])
+
+  useEffect(() => {
+    if (!calcSelection) return
+    let cancelled = false
+    api.pricingRates(calcSelection)
+      .then((rates) => {
+        if (cancelled) return
+        const usable = rates.payg_rates_verified === true
+          && rates.region === calcSelection.region
+          && rates.deployment_type === calcSelection.deployment_type
+          && rates.pricing_currency === 'USD'
+          && rates.ptu_hourly_rate > 0
+          && [rates.payg_input_rate_per_million, rates.payg_cached_input_rate_per_million,
+            rates.payg_output_rate_per_million, rates.ptu_hourly_rate].every((rate) => Number.isFinite(rate) && rate >= 0)
+        setCalcRateLookup({ selection: calcSelection, rates: usable ? rates : null })
+      })
+      .catch(() => {
+        if (!cancelled) setCalcRateLookup({ selection: calcSelection, rates: null })
+      })
+    return () => { cancelled = true }
+  }, [calcSelection])
 
   useEffect(() => {
     if (mode !== 'live') {
@@ -1413,11 +1460,8 @@ function App() {
 
   // ── PTU Calculator computation ──
   const calcResult = useMemo(() => {
-    const model = CALC_MODELS.find((m) => m.id === calcModel)
-    if (!model || calcAvgTpm <= 0 || calcPeakTpm <= 0) return null
-
-    const regionCfg = pricingRegions.find((r) => r.name === calcRegion) ?? FALLBACK_PRICING_REGIONS[0]
-    const deployCfg = deploymentTypeOptions.find((d) => d.name === calcDeployType) ?? FALLBACK_DEPLOYMENT_TYPES[0]
+    const model = calcModelOption
+    if (!model || !calcRates || calcAvgTpm <= 0 || calcPeakTpm <= 0) return null
 
     const MINUTES_PER_MONTH = 43200
     const HOURS_PER_MONTH = 720
@@ -1425,11 +1469,12 @@ function App() {
     const inputFrac = (100 - calcOutputPct) / 100
     const outputFrac = calcOutputPct / 100
 
-    const scopedTokenRates = model.tokenRates[calcDeployType]
-    const [inputRate, configuredCachedInputRate, outputRate] = scopedTokenRates
-    const cachedInputRate = calcDeployType === 'regional' && calcRegion !== 'eastus'
-      ? inputRate
-      : configuredCachedInputRate
+    const {
+      payg_input_rate_per_million: inputRate,
+      payg_cached_input_rate_per_million: cachedInputRate,
+      payg_output_rate_per_million: outputRate,
+      ptu_hourly_rate: ptuHourlyRate,
+    } = calcRates
     const activeInputFrac = inputFrac * (1 - calcCachePct / 100)
     const cachedInputFrac = inputFrac * (calcCachePct / 100)
     // Blended PAYG rate per 1M tokens including cached-input discount.
@@ -1440,29 +1485,24 @@ function App() {
     const paygMonthly = (monthlyTokens / 1_000_000) * blendedRate
 
     // Effective multiplier: input tokens are 1:1, output tokens cost more PTU capacity
-    const effectiveMult = activeInputFrac + outputFrac * model.outputRatio
+    const effectiveMult = activeInputFrac + outputFrac * model.output_ratio
 
     // PTU sizing parameters
-    const increment = calcDeployType === 'regional' ? model.regionalInc : model.globalInc
-    const minPtu = calcDeployType === 'regional' ? model.regionalMin : model.globalMin
-    const baseRate = deployCfg.base_hourly_rate
-    const regionMult = regionCfg.multiplier
+    const regional = calcRates.deployment_type === 'regional'
+    const increment = regional ? model.regional_increment : model.global_increment
+    const minPtu = regional ? model.regional_min_ptu : model.global_min_ptu
 
     // Full PTU — sized to cover peak traffic entirely
     const effectivePeak = calcPeakTpm * effectiveMult
-    const ptuFullRaw = effectivePeak / model.tpmPerPtu
+    const ptuFullRaw = effectivePeak / model.input_tpm_per_ptu
     const ptuFull = Math.max(minPtu, Math.ceil(ptuFullRaw / increment) * increment)
-    const ptuFullBase = ptuFull * baseRate * regionMult * HOURS_PER_MONTH
-
-    const ptuOnDemand = ptuFullBase
-    const ptu1Year = ptuFullBase * 0.75
-    const ptu3Year = ptuFullBase * 0.55
+    const ptuOnDemand = ptuFull * ptuHourlyRate * HOURS_PER_MONTH
 
     // Hybrid PTU — sized to avg, overflow spills to PAYG
     const effectiveAvg = calcAvgTpm * effectiveMult
-    const ptuBaseRaw = effectiveAvg / model.tpmPerPtu
+    const ptuBaseRaw = effectiveAvg / model.input_tpm_per_ptu
     const ptuBase = Math.max(minPtu, Math.ceil(ptuBaseRaw / increment) * increment)
-    const ptuCapacityRaw = (ptuBase * model.tpmPerPtu) / effectiveMult
+    const ptuCapacityRaw = (ptuBase * model.input_tpm_per_ptu) / effectiveMult
     const overflowTpm = Math.max(0, calcPeakTpm - ptuCapacityRaw)
     const overflowTokensMonthly = overflowTpm * 60 * calcPeakHours * 30
     // Spillover is conservatively priced as uncached because a separate
@@ -1470,38 +1510,23 @@ function App() {
     const uncachedBlendedRate = inputFrac * inputRate + outputFrac * outputRate
     const overflowCost = (overflowTokensMonthly / 1_000_000) * uncachedBlendedRate
 
-    const hybridBase = ptuBase * baseRate * regionMult * HOURS_PER_MONTH
-    const hybridOnDemand = hybridBase + overflowCost
-    const hybrid1Year = hybridBase * 0.75 + overflowCost
-    const hybrid3Year = hybridBase * 0.55 + overflowCost
+    const ptuFixed = ptuBase * ptuHourlyRate * HOURS_PER_MONTH
+    const hybridOnDemand = ptuFixed + overflowCost
 
     // Break-even: analytical fixed-PTU formula (v3 model)
     // In the flat phase: PAYG = tpm × 43200 / 1M × rate, PTU = ptu_fixed
     // Cross: tpm = ptu_fixed × 1M / (43200 × rate)
-    const ptuFixed = ptuBase * baseRate * regionMult * HOURS_PER_MONTH
-    const breakEvenByTerm = [
-      { term: 'On-Demand', discount: 1 },
-      { term: '1-Year', discount: 0.75 },
-      { term: '3-Year', discount: 0.55 },
-    ].map(({ term, discount }) => ({
-      term,
-      ...calculateBreakEvenRange({
-        ptuFixed: ptuFixed * discount,
-        ptuCapacityRaw,
-        paygRatePerMillion: blendedRate,
-        spilloverRatePerMillion: uncachedBlendedRate,
-      }),
-    }))
-    const { lower: breakEvenTpm, upper: upperBreakEvenTpm } = breakEvenByTerm[0]
+    const breakEven = calculateBreakEvenRange({
+      ptuFixed,
+      ptuCapacityRaw,
+      paygRatePerMillion: blendedRate,
+      spilloverRatePerMillion: uncachedBlendedRate,
+    })
 
     const scenarios: CalcScenario[] = [
       { name: 'PAYG', term: '\u2014', cost: paygMonthly, ptuUnits: 0 },
       { name: 'Full PTU', term: 'On-Demand', cost: ptuOnDemand, ptuUnits: ptuFull },
-      { name: 'Full PTU', term: '1-Year', cost: ptu1Year, ptuUnits: ptuFull },
-      { name: 'Full PTU', term: '3-Year', cost: ptu3Year, ptuUnits: ptuFull },
       { name: 'Hybrid', term: 'On-Demand', cost: hybridOnDemand, ptuUnits: ptuBase },
-      { name: 'Hybrid', term: '1-Year', cost: hybrid1Year, ptuUnits: ptuBase },
-      { name: 'Hybrid', term: '3-Year', cost: hybrid3Year, ptuUnits: ptuBase },
     ]
 
     const cheapest = scenarios.reduce((a, b) => (a.cost < b.cost ? a : b))
@@ -1514,17 +1539,12 @@ function App() {
       savings,
       savingsPct,
       paygMonthly,
-      breakEvenTpm,
-      upperBreakEvenTpm,
-      breakEvenByTerm,
+      breakEven,
       ptuFull,
       ptuBase,
-      ptuCapacityRaw,
-      overflowTpm,
       blendedRate,
-      monthlyTokens,
     }
-  }, [calcModel, calcAvgTpm, calcPeakTpm, calcOutputPct, calcCachePct, calcPeakHours, calcRegion, calcDeployType, pricingRegions, deploymentTypeOptions])
+  }, [calcModelOption, calcRates, calcAvgTpm, calcPeakTpm, calcOutputPct, calcCachePct, calcPeakHours])
 
   return (
     <div className="app-shell">
@@ -1552,7 +1572,7 @@ function App() {
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d="M2 8a6 6 0 1 1 12 0A6 6 0 0 1 2 8z"/><path d="M8 5v3l2 1"/></svg>
                 Deployment Advisor
               </button>
-              <button type="button" className={`panel-tab${activeView === 'calculator' ? ' active' : ''}`} onClick={() => setActiveView('calculator')} aria-pressed={activeView === 'calculator'}>
+              <button type="button" className={`panel-tab${activeView === 'calculator' ? ' active' : ''}`} onClick={openCalculator} aria-pressed={activeView === 'calculator'}>
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="1" width="10" height="14" rx="1.5"/><path d="M5.5 4h5"/><path d="M5.5 7h1.5M9 7h1.5"/><path d="M5.5 10h1.5M9 10h1.5"/><path d="M5.5 13h1.5M9 13h1.5"/></svg>
                 PTU Calculator
               </button>
@@ -1989,8 +2009,9 @@ function App() {
             <div className="calc-form-grid">
               <label>
                 Model
-                <select value={calcModel} onChange={e => setCalcModel(e.target.value)}>
-                  {CALC_MODELS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+                <select value={calcModelOption?.id ?? ''} disabled={!calcModelOption} onChange={e => setCalcModel(e.target.value)}>
+                  {!calcModelOption && <option value="">No models available</option>}
+                  {calcCatalog?.models?.map(model => <option key={model.id} value={model.id}>{model.id}</option>)}
                 </select>
               </label>
 
@@ -2026,24 +2047,29 @@ function App() {
 
               <label>
                 Region
-                <select value={calcRegion} onChange={e => setCalcRegion(e.target.value)}>
-                  {(pricingRegions.length ? pricingRegions : FALLBACK_PRICING_REGIONS).map(r => (
-                    <option key={r.name} value={r.name}>{r.display_name} ({r.multiplier}x)</option>
+                <select value={calcRegionOption?.name ?? ''} disabled={!calcRegionOption} onChange={e => setCalcRegion(e.target.value)}>
+                  {!calcRegionOption && <option value="">No regions available</option>}
+                  {calcCatalog?.regions.map(r => (
+                    <option key={r.name} value={r.name}>{r.display_name}</option>
                   ))}
                 </select>
               </label>
 
               <label>
                 Deployment Type
-                <select value={calcDeployType} onChange={e => setCalcDeployType(e.target.value as 'global' | 'data_zone' | 'regional')}>
-                  {(deploymentTypeOptions.length ? deploymentTypeOptions : FALLBACK_DEPLOYMENT_TYPES).map(d => (
+                <select value={calcDeployOption?.name ?? ''} disabled={!calcDeployOption} onChange={e => setCalcDeployType(e.target.value as DeploymentTypeOption['name'])}>
+                  {!calcDeployOption && <option value="">No deployment types available</option>}
+                  {calcCatalog?.deployment_types.map(d => (
                     <option key={d.name} value={d.name}>{d.label}</option>
                   ))}
                 </select>
               </label>
             </div>
 
-            {calcResult && (
+            <div role="status">
+              {calcPricingStatus && <p className="caption">{calcPricingStatus}</p>}
+            </div>
+            {calcResult && calcRates && calcModelOption && (
               <div className="calc-results">
                 <div className={`calc-rec-banner ${calcResult.savings > 0 ? 'calc-rec-saves' : 'calc-rec-payg'}`}>
                   <div className="calc-rec-icon">{calcResult.savings > 0 ? '\u2713' : '\u2192'}</div>
@@ -2092,16 +2118,21 @@ function App() {
                   </table>
                 </div>
 
+                <p className="caption">
+                  <span>PAYG pricing: {calcRates.pricing_source}</span>{' | '}
+                  <span>Cached input pricing: {calcRates.cached_input_pricing_source}</span>{' | '}
+                  <span>PTU pricing: {calcRates.ptu_pricing_source}</span>{' | '}
+                  <span>PTU capacity: {calcModelOption.capacity_source === 'microsoft_learn' ? 'Microsoft Learn' : 'bundled'}</span>
+                </p>
+                <p className="caption">Reservation pricing is unavailable.</p>
                 <div className="calc-details-row">
                   <div className="calc-detail-card">
-                    <span className="calc-detail-label">Break-Even TPM by Commitment</span>
+                    <span className="calc-detail-label">Break-Even TPM</span>
                     <dl className="calc-break-even-list">
-                      {calcResult.breakEvenByTerm.map(({ term, lower, upper }) => (
-                        <div className="calc-break-even-row" key={term}>
-                          <dt>{term}</dt>
-                          <dd>{lower ? `${lower.toLocaleString(undefined, { maximumFractionDigits: 0 })}${upper ? ` - ${upper.toLocaleString(undefined, { maximumFractionDigits: 0 })}` : ''}` : 'N/A'}</dd>
-                        </div>
-                      ))}
+                      <div className="calc-break-even-row">
+                        <dt>On-Demand</dt>
+                        <dd>{calcResult.breakEven.lower ? `${calcResult.breakEven.lower.toLocaleString(undefined, { maximumFractionDigits: 0 })}${calcResult.breakEven.upper ? ` - ${calcResult.breakEven.upper.toLocaleString(undefined, { maximumFractionDigits: 0 })}` : ''}` : 'N/A'}</dd>
+                      </div>
                     </dl>
                     <span className="calc-detail-sub">Sustained TPM where Hybrid PTU equals PAYG cost</span>
                   </div>

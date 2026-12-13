@@ -183,14 +183,15 @@ SCENARIOS = {
     # COST REDUCTION FOCUS SCENARIOS
     # =========================================================================
     DemoScenario.COST_HIGH_VOLUME: ScenarioConfig(
-        name="Enterprise AI Platform (24/7)",
+        name="GPT-5.5 Enterprise AI Platform (24/7)",
         description=(
             "Enterprise AI platform processing customer support tickets, document analysis, "
-            "and internal automation around the clock. Monthly PAYG spend exceeds $15K with "
-            "steady growth. Stable, high-volume usage makes PTU significantly cheaper."
+            "and internal automation around the clock. This modern GPT-5.5 deployment has "
+            "stable, high-volume demand and recurring capacity pressure. The advisor compares "
+            "PAYG against PTU plus spillover using the selected commitment term and current rates."
         ),
-        deployment_name="gpt-4o-enterprise-platform-prod",
-        model_name="gpt-4o (2024-11-20)",
+        deployment_name="gpt-5-5-enterprise-platform-prod",
+        model_name="gpt-5.5",
         tpm_mean=130000.0,
         tpm_std=8000.0,
         tpm_spikes=False,
@@ -509,7 +510,7 @@ FOCUS_TOPICS = {
         "icon": "¤",
         "tagline": "Find out if PTU saves money at your usage level",
         "scenarios": {
-            DemoScenario.COST_HIGH_VOLUME: "Enterprise 24/7 platform — clear PTU savings",
+            DemoScenario.COST_HIGH_VOLUME: "GPT-5.5 enterprise platform — evaluate PTU economics",
             DemoScenario.COST_LOW_VOLUME: "Internal tool with low usage — PAYG wins",
         },
     },

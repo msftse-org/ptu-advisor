@@ -330,8 +330,7 @@ class TestAnalyzeEligibilityGuard:
 
     @patch("ptu_advisor.api.server.get_azure_credential")
     @patch("ptu_advisor.api.server.MetricsCollector")
-    def test_error_message_lists_eligible_models(self, MockCollector, mock_cred):
-        """The 422 error message should mention eligible model families."""
+    def test_error_message_explains_sizing_requirements(self, MockCollector, mock_cred):
         from fastapi import HTTPException
         from ptu_advisor.api.server import analyze
         from ptu_advisor.metrics.models import DeploymentMetrics, TimeSeries
@@ -361,13 +360,10 @@ class TestAnalyzeEligibilityGuard:
         with pytest.raises(HTTPException) as exc_info:
             analyze(request)
 
+        assert exc_info.value.status_code == 422
         detail = exc_info.value.detail
-        assert "GPT-4o" in detail
-        assert "GPT-4.1" in detail
-        assert "GPT-5" in detail
-        assert "o1" in detail
-        assert "o3-mini" in detail
-        assert "o4-mini" in detail
+        assert "dall-e-3" in detail
+        assert "documented sizing profiles and token accounting" in detail
 
 
 # ---------------------------------------------------------------------------

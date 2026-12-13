@@ -280,10 +280,36 @@ function setupMockFetch(
           regions: [{ name: 'eastus', display_name: 'East US', multiplier: 1.0, zone: 'US' }],
           deployment_types: [
             { name: 'global', label: 'Global', increment: 5, default_min_ptu: 15, base_hourly_rate: 1.0 },
+            { name: 'data_zone', label: 'Data Zone', increment: 5, default_min_ptu: 15, base_hourly_rate: 1.1 },
+          ],
+          models: [
+            {
+              id: 'gpt-4o', input_tpm_per_ptu: 2500, output_ratio: 4,
+              global_min_ptu: 15, global_increment: 5, regional_min_ptu: 50, regional_increment: 50,
+              capacity_source: 'microsoft_learn',
+            },
           ],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       )
+    }
+
+    if (url.startsWith('/api/pricing/rates?')) {
+      const { model, region, deployment_type } = Object.fromEntries(new URLSearchParams(url.split('?')[1]))
+      const dataZone = deployment_type === 'data_zone'
+      return new Response(JSON.stringify({
+        model, region, deployment_type,
+        payg_input_rate_per_million: dataZone ? 2.75 : 2.5,
+        payg_cached_input_rate_per_million: dataZone ? 1.375 : 1.25,
+        payg_output_rate_per_million: dataZone ? 11 : 10,
+        ptu_hourly_rate: dataZone ? 1.1 : 1,
+        payg_rates_verified: true,
+        pricing_source: 'live',
+        ptu_pricing_source: 'live',
+        cached_input_pricing_source: 'live',
+        pricing_as_of: '2026-12-10T00:00:00Z',
+        pricing_currency: 'USD',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
 
     if (url.includes('/api/analyze')) {
@@ -1295,33 +1321,28 @@ describe('Prompt cache benefit', () => {
 })
 
 describe('PTU Calculator prompt cache input', () => {
-  it('uses the 720-hour month convention for fixed PTU cost', () => {
+  it('uses the 720-hour month convention for fixed PTU cost', async () => {
     setupMockFetch()
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'PTU Calculator' }))
 
-    const onDemandFullPtuRow = screen.getAllByRole('row').find(row =>
-      row.textContent?.includes('Full PTU') && row.textContent?.includes('On-Demand'),
-    )
+    const onDemandFullPtuRow = await screen.findByRole('row', { name: /Full PTU On-Demand/ })
 
-    expect(onDemandFullPtuRow).toBeDefined()
-    expect(within(onDemandFullPtuRow!).getByText('$79,200')).toBeInTheDocument()
+    expect(within(onDemandFullPtuRow).getByText('$79,200')).toBeInTheDocument()
   })
 
-  it('shows break-even TPM for every commitment term', () => {
+  it('shows on-demand break-even without quoting unavailable reservations', async () => {
     setupMockFetch()
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'PTU Calculator' }))
 
-    const breakEvenCard = screen
-      .getByText('Break-Even TPM by Commitment')
-      .closest('.calc-detail-card')
+    const breakEvenLabel = await screen.findByText('Break-Even TPM')
+    const breakEvenCard = breakEvenLabel.closest('.calc-detail-card')
 
     expect(breakEvenCard).toBeInstanceOf(HTMLElement)
     const breakEvenDetails = within(breakEvenCard as HTMLElement)
     expect(breakEvenDetails.getByText('On-Demand')).toBeInTheDocument()
-    expect(breakEvenDetails.getByText('1-Year')).toBeInTheDocument()
-    expect(breakEvenDetails.getByText('3-Year')).toBeInTheDocument()
+    expect(screen.getByText('Reservation pricing is unavailable.')).toBeInTheDocument()
   })
 
   it('exposes a cache-match slider and fixed-cost clarification', () => {
@@ -1331,10 +1352,9 @@ describe('PTU Calculator prompt cache input', () => {
 
     expect(screen.getByText(/Prompt Cache Match:/i)).toBeInTheDocument()
     expect(screen.getByText(/fixed PTU cost changes only when fewer units are selected/i)).toBeInTheDocument()
-    expect(screen.getByText('Break-Even TPM by Commitment')).toBeInTheDocument()
   })
 
-  it('uses Data Zone cached-input pricing in the blended rate', () => {
+  it('uses Data Zone cached-input pricing in the blended rate', async () => {
     setupMockFetch()
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'PTU Calculator' }))
@@ -1343,11 +1363,12 @@ describe('PTU Calculator prompt cache input', () => {
     fireEvent.change(cacheLabel.querySelector('input[type="range"]')!, {
       target: { value: '100' },
     })
+    await screen.findByRole('option', { name: 'Data Zone' })
     fireEvent.change(screen.getByLabelText('Deployment Type'), {
       target: { value: 'data_zone' },
     })
 
-    const blendedRate = screen.getByText('PAYG Blended Rate').closest('.calc-detail-card')!
+    const blendedRate = (await screen.findByText('PAYG Blended Rate')).closest('.calc-detail-card')!
     expect(blendedRate).toHaveTextContent('$5.23/1M')
   })
 })

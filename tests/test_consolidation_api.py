@@ -150,12 +150,15 @@ class TestConsolidationDemoMode:
 class TestConsolidationValidation:
     def test_rejects_single_deployment(self):
         with pytest.raises(Exception):
-            # Pydantic validation rejects min_length=2
-            _make_request(deployments=["dep-a"])
+            _make_request(mode="live", deployments=["dep-a"])
 
     def test_rejects_empty_deployment_list(self):
         with pytest.raises(Exception):
-            _make_request(deployments=[])
+            _make_request(mode="live", deployments=[])
+
+    def test_live_mode_rejects_omitted_deployments(self):
+        with pytest.raises(ValueError):
+            ConsolidationRequest(mode="live")
 
     def test_rejects_more_than_10_deployments(self):
         with pytest.raises(Exception):

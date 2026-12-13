@@ -6,6 +6,8 @@ import type {
   DeploymentInfo,
   DeploymentPreview,
   PricingOptions,
+  PricingRates,
+  PricingSelection,
   FocusTopic,
   SubscriptionInfo,
 } from './types'
@@ -98,6 +100,8 @@ export const api = {
   refreshDiscoveryCache: () => postJson<{ status: string }>('/api/discovery/refresh', {}),
   focusTopics: () => getJson<FocusTopic[]>('/api/focus-topics'),
   pricingOptions: () => getJson<PricingOptions>('/api/pricing/options'),
+  pricingRates: (selection: PricingSelection) =>
+    getJson<PricingRates>(`/api/pricing/rates?${new URLSearchParams(selection)}`),
   subscriptions: () => getJson<SubscriptionInfo[]>('/api/discovery/subscriptions'),
   accounts: (subscriptionId: string) =>
     getJson<AccountInfo[]>(`/api/discovery/accounts?subscription_id=${encodeURIComponent(subscriptionId)}`),

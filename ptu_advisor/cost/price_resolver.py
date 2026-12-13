@@ -25,6 +25,7 @@ try:
 except ImportError:  # pragma: no cover
     _httpx = None  # type: ignore[assignment]
 
+from ptu_advisor.config import MODEL_SIZING_URL, refresh_model_capacity_catalog
 from ptu_advisor.cost.pricing import (
     DEPLOYMENT_TYPE_CONFIGS,
     DeploymentType,
@@ -424,7 +425,7 @@ class PricingResolver:
         if live is not None:
             # Sanity check against fallback
             fallback = self._static_fallback(model_key, region_key, dtype_key, now)
-            if self._passes_sanity_check(live, fallback):
+            if self._dynamic_meter_pattern(model_key) or self._passes_sanity_check(live, fallback):
                 if live.source == "live":
                     self._cache[cache_key] = (live, now)
                 self._log_resolution(live, time.monotonic() - t0)
@@ -455,6 +456,13 @@ class PricingResolver:
     def cache_size(self) -> int:
         """Number of entries currently in the cache."""
         return len(self._cache)
+
+    @staticmethod
+    def has_model_payg_fallback(model: str, region: str, deployment_type: str) -> bool:
+        return (
+            (model, region) in STATIC_REGIONAL_TOKEN_RATES if deployment_type == "regional"
+            else (model, deployment_type) in STATIC_TOKEN_RATES
+        ) or model in STATIC_PAYG_RATES
 
     # -- structured logging ------------------------------------------------
 
@@ -504,7 +512,18 @@ class PricingResolver:
         for key in sorted_keys:
             if re.fullmatch(rf"{re.escape(key)}-\d{{4}}-\d{{2}}-\d{{2}}", name):
                 return key
+        base_name = re.sub(r"(?:-\d{4}-\d{2}-\d{2}|\s*\(\d{4}-\d{2}-\d{2}\))$", "", name)
+        if PricingResolver._dynamic_meter_pattern(base_name):
+            return base_name
         return name  # return as-is if unrecognized
+
+    @staticmethod
+    def _dynamic_meter_pattern(model_key: str) -> Optional[str]:
+        if model_key not in MODEL_METER_PATTERNS and re.fullmatch(
+            r"gpt-5\.\d+(?:-[a-z0-9]+)+", model_key
+        ):
+            return model_key.removeprefix("gpt-").replace("-", " ")
+        return None
 
     def _fetch_live(
         self,
@@ -517,6 +536,10 @@ class PricingResolver:
         if _httpx is None:
             logger.debug("httpx not installed; skipping live pricing fetch.")
             return None
+
+        dynamic_pattern = self._dynamic_meter_pattern(model_key)
+        if dynamic_pattern:
+            return self._fetch_dynamic_gpt_rates(model_key, dynamic_pattern, region, deployment_type, now)
 
         meter_patterns = MODEL_METER_PATTERNS.get(model_key)
         if not meter_patterns:
@@ -590,6 +613,62 @@ class PricingResolver:
             )
 
         return None
+
+    def _fetch_dynamic_gpt_rates(
+        self, model_key: str, pattern: str, region: str, deployment_type: str, now: datetime
+    ) -> Optional[PricingResult]:
+        scope = {"global": "gl", "data_zone": "dz", "regional": "regnl"}[deployment_type]
+        meter_pattern = re.compile(
+            rf"{re.escape(pattern)}(?: shortco)? (inp|cd inp|opt|outp) std {scope} 1m tokens"
+        )
+        if not re.fullmatch(r"[a-z0-9]+", region):
+            return None
+        try:
+            response = _httpx.get(
+                RETAIL_PRICES_URL,
+                params={"$filter": (
+                    "serviceName eq 'Foundry Models' and productName eq 'Azure OpenAI GPT5' "
+                    f"and armRegionName eq '{region}' and priceType eq 'Consumption' "
+                    f"and contains(meterName, '{pattern} ')"
+                )},
+                timeout=API_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            data = response.json()
+            if data.get("NextPageLink"):
+                return None
+            rates: dict[str, set[float]] = {"input": set(), "cached": set(), "output": set()}
+            kinds = {"inp": "input", "cd inp": "cached", "opt": "output", "outp": "output"}
+            for item in data.get("Items", []):
+                match = meter_pattern.fullmatch(item.get("meterName", "").lower())
+                if match is None or item.get("unitOfMeasure", "").lower() != "1m":
+                    continue
+                rate = float(item["unitPrice"])
+                if 0 < rate < float("inf"):
+                    rates[kinds[match[1]]].add(rate)
+            if len(rates["input"]) != 1 or len(rates["output"]) != 1:
+                return None
+            input_rate = next(iter(rates["input"]))
+            cached_rate = next(iter(rates["cached"])) if len(rates["cached"]) == 1 else None
+            if cached_rate is not None and cached_rate > input_rate:
+                cached_rate = None
+            fallback = self._static_fallback(model_key, region, deployment_type, now)
+            return PricingResult(
+                payg_input_rate=input_rate,
+                payg_output_rate=next(iter(rates["output"])),
+                payg_cached_input_rate=cached_rate if cached_rate is not None else input_rate,
+                cached_input_source="live" if cached_rate is not None else "conservative",
+                ptu_hourly_rate=fallback.ptu_hourly_rate,
+                ptu_pricing_source=fallback.ptu_pricing_source,
+                source="live",
+                as_of=now,
+                model_name=model_key,
+                region=region,
+                deployment_type=deployment_type,
+            )
+        except Exception:
+            logger.debug("Dynamic retail pricing unavailable for %s/%s", model_key, region, exc_info=True)
+            return None
 
     def _fetch_payg_rates(
         self,
@@ -885,6 +964,14 @@ class PricingResolver:
         Returns:
             Number of combos successfully warmed.
         """
+        if combos is None and _httpx is not None:
+            try:
+                response = _httpx.get(MODEL_SIZING_URL, timeout=API_TIMEOUT_SECONDS)
+                response.raise_for_status()
+                if not refresh_model_capacity_catalog(response.text):
+                    logger.warning("No supported model sizing entries found in Microsoft Learn")
+            except Exception:
+                logger.warning("Microsoft Learn model sizing refresh failed", exc_info=True)
         targets = combos or POPULAR_WARMUP_COMBOS
         warmed = 0
         for model, region, dtype in targets:

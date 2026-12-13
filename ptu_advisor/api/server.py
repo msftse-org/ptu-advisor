@@ -21,6 +21,7 @@ from ptu_advisor.auth import get_azure_credential
 from ptu_advisor.config import (
     AnalysisConfig,
     get_ineligibility_reason,
+    get_model_capacity_catalog,
     get_model_config,
     get_model_family,
 )
@@ -33,7 +34,7 @@ from ptu_advisor.cost.calculator import (
     calculate_break_even_for_fixed_ptu,
     calculate_spillover_cost,
 )
-from ptu_advisor.cost.price_resolver import get_pricing_resolver
+from ptu_advisor.cost.price_resolver import PricingResolver, get_pricing_resolver
 from ptu_advisor.cost.pricing import (
     DEPLOYMENT_TYPE_CONFIGS,
     REGION_CONFIGS,
@@ -166,10 +167,9 @@ class AnalyzeResponse(BaseModel):
 class ConsolidationRequest(BaseModel):
     mode: Literal["demo", "live"] = "live"
     deployments: List[str] = Field(
-        ...,
-        min_length=2,
+        default_factory=list,
         max_length=10,
-        description="2-10 deployment names of the same model to consolidate",
+        description="2-10 deployment names of the same model, required in live mode",
     )
     focus_topic: str = "Cost Reduction"
     lookback_days: int = Field(default=14, ge=1, le=30)
@@ -206,6 +206,12 @@ class ConsolidationRequest(BaseModel):
     @classmethod
     def validate_region(cls, value: str) -> str:
         return _validate_region(value)
+
+    @model_validator(mode="after")
+    def validate_live_deployments(self) -> "ConsolidationRequest":
+        if self.mode == "live" and len(self.deployments) < 2:
+            raise ValueError("Live consolidation requires at least 2 deployment names")
+        return self
 
     @model_validator(mode="after")
     def validate_cache_override(self) -> "ConsolidationRequest":
@@ -648,6 +654,12 @@ def _serialize_analysis(
     cache_match_rate_override_pct: Optional[float] = None,
     cached_input_rate_override: Optional[float] = None,
 ) -> AnalyzeResponse:
+    model_cfg = get_model_config(metrics.model_name)
+    if model_cfg is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"No supported PTU sizing profile is available for '{metrics.model_name}'.",
+        )
     requested_baseline_ptu = baseline_ptu
     tpm = metrics.tokens_per_minute
     throttled = metrics.throttled_requests
@@ -687,6 +699,15 @@ def _serialize_analysis(
         payg_cached_input_override=cached_input_rate_override,
         ptu_hourly_override=ptu_hourly_rate_override,
     )
+    if (
+        pricing.source not in {"live", "cached"}
+        and not PricingResolver.has_model_payg_fallback(pricing.model_name, region, deployment_type)
+        and (payg_input_rate_override is None or payg_output_rate_override is None)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Model-specific PAYG rates are unavailable for this scope. Provide both input and output rates.",
+        )
     payg_input_rate = pricing.payg_input_rate
     payg_cached_input_rate = pricing.payg_cached_input_rate
     payg_output_rate = pricing.payg_output_rate
@@ -708,9 +729,8 @@ def _serialize_analysis(
     )
 
     # Look up model-specific PTU capacity and output multiplier
-    model_cfg = get_model_config(metrics.model_name)
-    input_tpm_per_ptu = model_cfg.input_tpm_per_ptu if model_cfg else 2500
-    model_output_multiplier = model_cfg.output_ratio if model_cfg else 3
+    input_tpm_per_ptu = model_cfg.input_tpm_per_ptu
+    model_output_multiplier = model_cfg.output_ratio
     region_cfg = get_region_config(region)
     deployment_cfg = get_deployment_config(deployment_type)
     deployment_kind = get_deployment_type(deployment_type)
@@ -1688,7 +1708,20 @@ def pricing_options() -> Dict[str, Any]:
         }
         for dtype, config in DEPLOYMENT_TYPE_CONFIGS.items()
     ]
-    return {"regions": regions, "deployment_types": deployment_types}
+    models = [
+        {
+            "id": name,
+            "input_tpm_per_ptu": sizing.input_tpm_per_ptu,
+            "output_ratio": sizing.output_ratio,
+            "global_min_ptu": sizing.global_min_ptu,
+            "global_increment": sizing.global_increment,
+            "regional_min_ptu": sizing.regional_min_ptu,
+            "regional_increment": sizing.regional_increment,
+            "capacity_source": source,
+        }
+        for name, (sizing, source) in get_model_capacity_catalog().items()
+    ]
+    return {"regions": regions, "deployment_types": deployment_types, "models": models}
 
 
 @app.get("/api/pricing/rates")
@@ -1723,6 +1756,8 @@ def pricing_rates(
         "ptu_hourly_rate": round(result.ptu_hourly_rate, 4),
         "ptu_pricing_source": result.ptu_pricing_source,
         "pricing_source": result.source,
+        "payg_rates_verified": result.source in {"live", "cached"}
+        or PricingResolver.has_model_payg_fallback(result.model_name, region, deployment_type),
         "cached_input_pricing_source": result.cached_input_source,
         "pricing_as_of": result.as_of.isoformat(),
         "pricing_currency": result.currency,
@@ -1943,9 +1978,8 @@ def analyze(payload: AnalyzeRequest) -> AnalyzeResponse:
         raise HTTPException(
             status_code=422,
             detail=(
-                f"Model '{metrics.model_name}' does not support PTU. "
-                "Analysis requires a PTU-eligible model (GPT-4o, GPT-4.1, GPT-5, "
-                "o1, o3-mini, o4-mini, and their variants)."
+                f"Model '{metrics.model_name}' does not support PTU analysis with the "
+                "documented sizing profiles and token accounting available to this advisor."
             ),
         )
 

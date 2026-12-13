@@ -200,6 +200,30 @@ class TestModelCapacityConfigs:
         cfg = get_model_config("unknown-model-xyz")
         assert cfg is None
 
+    def test_refresh_model_capacity_from_documented_table(self, monkeypatch):
+        from ptu_advisor import config
+
+        table = """
+| Topic | **example-model**,**2026-11-17** | **example-model-mini** |
+| --- | --- | --- |
+| Global &amp; data zone provisioned minimum deployment | 15 | 15 |
+| Global &amp; data zone provisioned scale increment | 5 | 5 |
+| Regional provisioned minimum deployment | 25 | 25 |
+| Regional provisioned scale increment | 25 | 25 |
+| Input TPM per PTU | 2,950 | 750 |
+| Output-to-input ratio | 6 | See newer model sizing |
+"""
+        monkeypatch.setattr(config, "_live_model_configs", {}, raising=False)
+        config.refresh_model_capacity_catalog(table)
+
+        sizing = get_model_config("EXAMPLE-MODEL (2026-11-17)")
+        assert sizing is not None
+        assert (sizing.input_tpm_per_ptu, sizing.output_ratio, sizing.regional_min_ptu) == (
+            2950, 6, 25,
+        )
+        assert get_model_config("example-model-mini") is None
+        assert get_model_config("example-model-preview") is None
+
     def test_get_model_config_empty_string(self):
         cfg = get_model_config("")
         assert cfg is None

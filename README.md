@@ -122,7 +122,7 @@ docker run -e PTU_ADVISOR_AUTH_MODE=local -p 127.0.0.1:8000:8000 ptu-advisor
 Open `http://localhost:8000` and choose one of:
 
 - **Deployment Advisor** (live Azure or demo scenarios)
-- **PTU Calculator** (manual estimation, no Azure dependency)
+- **PTU Calculator** (manual estimation, no Azure sign-in required)
 
 ### 4. Run CLI commands in Docker
 
@@ -189,7 +189,7 @@ ptu-advisor analyze \
 |---|---|---|
 | `GET` | `/api/health` | Health check |
 | `GET` | `/api/focus-topics` | Demo focus topics |
-| `GET` | `/api/pricing/options` | Regions and deployment types |
+| `GET` | `/api/pricing/options` | Regions, deployment types, and model sizing profiles |
 | `GET` | `/api/discovery/subscriptions` | List subscriptions |
 | `GET` | `/api/discovery/accounts` | List Azure OpenAI accounts |
 | `GET` | `/api/discovery/deployments` | List deployments |
@@ -230,6 +230,14 @@ This solution uses a layered architecture so UI, API, and decision logic can evo
 ### Main Components
 
 - **Frontend (`frontend/`)**: React dashboard for interactive analysis and PTU calculator
+
+### Model coverage
+
+The web app refreshes PTU sizing from the [Microsoft Learn sizing guide](https://learn.microsoft.com/azure/foundry/openai/how-to/provisioned-throughput-sizing) at startup and on its pricing warm-up interval. If the refresh fails, it keeps the last successful in-process snapshot and the bundled profiles remain available. The calculator shows the sizing and pricing sources for the selected model, region, and deployment type.
+
+New GPT-5 variants can use matching short-context standard token meters from Azure Retail Prices without a code change. If neither a model-specific retail price pair nor a bundled price pair is available, live analysis requires both input and output rate overrides; the manual calculator withholds the cost comparison. Rates are estimates, not quotes or a guarantee of deployment availability.
+
+The current sizing formula supports text models that publish input TPM per PTU, an output-to-input ratio, and deployment sizing increments. It does not approximate GPT-6 normalized cache-read/write accounting, image models, or scopes without a complete profile.
 - **API (`ptu_advisor/api/server.py`)**: FastAPI orchestration layer and response shaping
 - **Analysis Engine (`ptu_advisor/analysis/`)**: 4-dimension scoring and recommendation logic
 - **Cost Engine (`ptu_advisor/cost/`)**: PTU sizing, break-even, and spillover calculations
